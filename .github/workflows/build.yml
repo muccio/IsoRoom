@@ -108,10 +108,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure CMake (JUCE 8 + Visual Studio 2022 x64)
+      - name: Configure CMake (JUCE 8 + Visual Studio x64)
         shell: pwsh
         run: |
-          cmake -B build -G "Visual Studio 17 2022" -A x64 `
+          cmake -B build -A x64 `
             -DISOROOM_BUILD_PLUGIN=ON `
             -DBUILD_TESTING=ON
 
