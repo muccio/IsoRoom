@@ -186,6 +186,7 @@ jobs:
         run: |
           TAG="${{ github.ref_name }}"
           gh release create "$TAG" release-assets/*.zip \
+            -R "${{ github.repository }}" \
             --title "IsoRoom $TAG" \
             --notes "IsoRoom $TAG (JUCE 8, ISO 226:2003 equal-loudness contour compensation, macOS Universal AU/VST3/Standalone + Windows x64 VST3/Standalone)." \
-            || gh release upload "$TAG" release-assets/*.zip --clobber
+            || gh release upload "$TAG" release-assets/*.zip -R "${{ github.repository }}" --clobber
