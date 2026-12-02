@@ -1,0 +1,191 @@
+name: Build & Test IsoRoom
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    name: C++20 DSP Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (DSP + C++20 Tests)
+        run: >
+          cmake -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DISOROOM_BUILD_PLUGIN=OFF
+          -DBUILD_TESTING=ON
+
+      - name: Build tests
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure -C Release
+
+  build-macos:
+    name: macOS Universal (arm64 + x86_64)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Configure CMake (JUCE 8 + Universal Binary)
+        run: >
+          cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          -DISOROOM_BUILD_PLUGIN=ON
+          -DBUILD_TESTING=ON
+
+      - name: Build JUCE 8 plugin & C++20 tests
+        run: cmake --build build --parallel
+
+      - name: Run C++20 unit tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Verify macOS Universal architectures (arm64 + x86_64)
+        run: |
+          set -euo pipefail
+          VST3_BIN=$(find build/IsoRoom_artefacts -path "*/VST3/IsoRoom.vst3/Contents/MacOS/IsoRoom" -type f | head -n 1)
+          AU_BIN=$(find build/IsoRoom_artefacts -path "*/AU/IsoRoom.component/Contents/MacOS/IsoRoom" -type f | head -n 1)
+          APP_BIN=$(find build/IsoRoom_artefacts -path "*/Standalone/IsoRoom.app/Contents/MacOS/IsoRoom" -type f | head -n 1)
+
+          for bin in "$VST3_BIN" "$AU_BIN" "$APP_BIN"; do
+            if [ -z "$bin" ] || [ ! -f "$bin" ]; then
+              echo "Missing expected plugin binary: $bin"
+              exit 1
+            fi
+            echo "=== lipo -info $bin ==="
+            ARCHS=$(lipo -info "$bin")
+            echo "$ARCHS"
+            echo "$ARCHS" | grep -q "x86_64"
+            echo "$ARCHS" | grep -q "arm64"
+          done
+
+      - name: Package macOS Universal artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist/IsoRoom-macOS-Universal
+          VST3_DIR=$(find build/IsoRoom_artefacts -name "IsoRoom.vst3" -type d | head -n 1)
+          AU_DIR=$(find build/IsoRoom_artefacts -name "IsoRoom.component" -type d | head -n 1)
+          APP_DIR=$(find build/IsoRoom_artefacts -name "IsoRoom.app" -type d | head -n 1)
+          cp -R "$VST3_DIR" dist/IsoRoom-macOS-Universal/
+          cp -R "$AU_DIR" dist/IsoRoom-macOS-Universal/
+          cp -R "$APP_DIR" dist/IsoRoom-macOS-Universal/
+          ditto -c -k --sequesterRsrc --keepParent dist/IsoRoom-macOS-Universal dist/IsoRoom-macOS-Universal.zip
+
+      - name: Upload macOS Universal artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IsoRoom-macOS-Universal
+          path: dist/IsoRoom-macOS-Universal.zip
+
+  build-windows:
+    name: Windows x64 (VST3 + Standalone)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (JUCE 8 + Visual Studio 2022 x64)
+        shell: pwsh
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 `
+            -DISOROOM_BUILD_PLUGIN=ON `
+            -DBUILD_TESTING=ON
+
+      - name: Build JUCE 8 plugin & C++20 tests
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Run C++20 unit tests
+        shell: pwsh
+        run: ctest --test-dir build --output-on-failure -C Release
+
+      - name: Verify Windows x64 plugin binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vst3 = Get-ChildItem -Path build/IsoRoom_artefacts -Recurse -Filter "IsoRoom.vst3" | Select-Object -First 1
+          $exe  = Get-ChildItem -Path build/IsoRoom_artefacts -Recurse -Filter "IsoRoom.exe"  | Select-Object -First 1
+          if (-not $vst3) { throw "Missing IsoRoom.vst3" }
+          if (-not $exe)  { throw "Missing IsoRoom.exe" }
+          $vst3Dll = Get-ChildItem -Path $vst3.FullName -Recurse -Filter "IsoRoom.vst3" -File | Select-Object -First 1
+          if (-not $vst3Dll) { throw "Missing inner IsoRoom.vst3 binary" }
+
+          foreach ($bin in @($vst3Dll.FullName, $exe.FullName)) {
+            $bytes = [System.IO.File]::ReadAllBytes($bin)
+            $peOffset = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+            Write-Host "$bin -> PE Machine: 0x$($machine.ToString('X4'))"
+            if ($machine -ne 0x8664) {
+              throw "$bin is not an x64 binary (machine=0x$($machine.ToString('X4')))"
+            }
+          }
+
+      - name: Package Windows x64 artifacts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist/IsoRoom-Windows-x64 | Out-Null
+          $vst3 = Get-ChildItem -Path build/IsoRoom_artefacts -Recurse -Filter "IsoRoom.vst3" -Directory | Select-Object -First 1
+          $exe  = Get-ChildItem -Path build/IsoRoom_artefacts -Recurse -Filter "IsoRoom.exe" -File | Select-Object -First 1
+          Copy-Item -Recurse -Force $vst3.FullName dist/IsoRoom-Windows-x64/
+          Copy-Item -Force $exe.FullName dist/IsoRoom-Windows-x64/
+          Compress-Archive -Path dist/IsoRoom-Windows-x64/* -DestinationPath dist/IsoRoom-Windows-x64.zip -Force
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IsoRoom-Windows-x64
+          path: dist/IsoRoom-Windows-x64.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [tests, build-macos, build-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download macOS artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: IsoRoom-macOS-Universal
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: IsoRoom-Windows-x64
+          path: release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          gh release create "$TAG" release-assets/*.zip \
+            --title "IsoRoom $TAG" \
+            --notes "IsoRoom $TAG (JUCE 8, ISO 226:2003 equal-loudness contour compensation, macOS Universal AU/VST3/Standalone + Windows x64 VST3/Standalone)." \
+            || gh release upload "$TAG" release-assets/*.zip --clobber

@@ -1,0 +1,17 @@
+# Build directories
+build/
+out/
+cmake-build-*/
+_deps/
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+*.xcodeproj/
+*.xcworkspace/
