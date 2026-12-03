@@ -2,6 +2,8 @@
 
 IsoRoom is a JUCE 8 audio plugin for equal-loudness monitoring and room calibration based on ISO 226:2003.
 
+📖 **Documentation:** [Manuale Utente Completo (Italiano)](docs/MANUAL.md)
+
 ## Features
 
 - **Control Room / Master Insert Listen Volume Coupling**: Turning the `Listen Volume` parameter (`-45.0` to `+10.0 dB`) directly adjusts the output listening level and simultaneously computes the effective monitoring loudness (`Reference + Listen Volume`, clamped to `20–90 phon`) to apply the exact ISO 226:2003 equal-loudness EQ curve in real time (`Link Vol` mode; or disable `Link Vol` for external hardware monitor controllers).
