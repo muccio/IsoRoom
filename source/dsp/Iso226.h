@@ -73,6 +73,14 @@ public:
     static double differentialContourDb(double freqHz,
                                         double referencePhon,
                                         double monitoringPhon) noexcept;
+
+    /**
+     * Converts a Control Room / Master output listen volume offset (in dB relative to the
+     * calibrated 0 dB reference) into the effective ISO 226:2003 monitoring loudness level (phon),
+     * clamped to the standard valid contour bounds [20.0, 90.0] phon.
+     */
+    static double monitoringPhonFromListenVolume(double referencePhon,
+                                                 double listenVolumeDb) noexcept;
 };
 
 } // namespace isoroom::dsp

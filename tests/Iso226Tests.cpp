@@ -188,6 +188,7 @@ void testFilterBankFittingPrecision()
             ContourFilterBank::Parameters p {};
             p.referencePhon = sc.refPhon;
             p.monitoringPhon = sc.monPhon;
+            p.linkListenVolume = false;
             p.compensationAmount = 1.0;
             bank.setParameters(p);
             bank.snapToTarget();
@@ -225,11 +226,12 @@ void testFilterBankAudioProcessingAndSubGuard()
     ContourFilterBank bank;
     bank.prepare(48000.0, 2);
 
-    // 1. Flat unity response when ref == mon
+    // 1. Flat unity response when ref == mon (manual mode)
     {
         ContourFilterBank::Parameters p {};
         p.referencePhon = 80.0;
         p.monitoringPhon = 80.0;
+        p.linkListenVolume = false;
         bank.setParameters(p);
         bank.snapToTarget();
 
@@ -244,6 +246,7 @@ void testFilterBankAudioProcessingAndSubGuard()
         ContourFilterBank::Parameters p {};
         p.referencePhon = 80.0;
         p.monitoringPhon = 55.0;
+        p.linkListenVolume = false;
         p.compensationAmount = 1.0;
         bank.setParameters(p);
         bank.snapToTarget();
@@ -261,6 +264,7 @@ void testFilterBankAudioProcessingAndSubGuard()
         ContourFilterBank::Parameters p {};
         p.referencePhon = 80.0;
         p.monitoringPhon = 55.0;
+        p.linkListenVolume = false;
         p.subGuardEnabled = false;
         p.subGuardHz = 40.0;
         bank.setParameters(p);
@@ -282,6 +286,7 @@ void testFilterBankAudioProcessingAndSubGuard()
         ContourFilterBank::Parameters p {};
         p.referencePhon = 80.0;
         p.monitoringPhon = 55.0;
+        p.linkListenVolume = false;
         p.bypassed = true;
         bank.setParameters(p);
         bank.snapToTarget();
@@ -306,6 +311,54 @@ void testFilterBankAudioProcessingAndSubGuard()
     }
 }
 
+void testControlRoomListenVolumeCoupling()
+{
+    using isoroom::dsp::ContourFilterBank;
+    using isoroom::dsp::Iso226;
+
+    // 1. Direct phon conversion helper clamps properly to ISO 226 bounds
+    expectNear(Iso226::monitoringPhonFromListenVolume(80.0, 0.0), 80.0, 1e-12, "0 dB keeps reference phon");
+    expectNear(Iso226::monitoringPhonFromListenVolume(80.0, -25.0), 55.0, 1e-12, "-25 dB maps 80 -> 55 phon");
+    expectNear(Iso226::monitoringPhonFromListenVolume(80.0, 10.0), 90.0, 1e-12, "+10 dB maps 80 -> 90 phon");
+    expectNear(Iso226::monitoringPhonFromListenVolume(40.0, -30.0), 20.0, 1e-12, "Clamps lower bound to 20 phon");
+    expectNear(Iso226::monitoringPhonFromListenVolume(85.0, 10.0), 90.0, 1e-12, "Clamps upper bound to 90 phon");
+
+    // 2. Calling setListenVolumeDb(-20 dB) attenuates output by -20 dB AND applies 80->60 phon ISO 226 EQ
+    ContourFilterBank bank;
+    bank.prepare(48000.0, 2);
+
+    ContourFilterBank::Parameters p {};
+    p.referencePhon = 80.0;
+    p.linkListenVolume = true;
+    p.compensationAmount = 1.0;
+    bank.setParameters(p);
+    bank.setListenVolumeDb(-20.0);
+    bank.snapToTarget();
+
+    expectNear(bank.getEffectiveMonitoringPhon(), 60.0, 1e-9, "Effective monitoring phon updates to 60 phon");
+    expectNear(bank.getEffectiveOutputGainDb(), -20.0, 1e-9, "Effective output gain updates to -20 dB");
+
+    const double gain1k = measureSteadyStateGainDb(bank, 48000.0, 1000.0);
+    expectNear(gain1k, -20.0, 0.35, "1 kHz output tracks -20 dB listen volume");
+
+    const double gain63 = measureSteadyStateGainDb(bank, 48000.0, 63.0);
+    const double expectedEqBoost63 = Iso226::differentialContourDb(63.0, 80.0, 60.0);
+    expectTrue(expectedEqBoost63 > 5.0, "63 Hz boost > 5 dB for 80->60 phon");
+    expectNear(gain63 - gain1k, expectedEqBoost63, 0.50,
+               "63 Hz relative to 1 kHz applies exact ISO 226:2003 boost when turning down listen volume");
+
+    // 3. EQ Bypass keeps -20 dB listening attenuation intact (safe A/B without volume jump)
+    ContourFilterBank::Parameters eqBypassParams = bank.getParameters();
+    eqBypassParams.eqBypassed = true;
+    bank.setParameters(eqBypassParams);
+    bank.snapToTarget();
+
+    const double bypassed1k = measureSteadyStateGainDb(bank, 48000.0, 1000.0);
+    const double bypassed63 = measureSteadyStateGainDb(bank, 48000.0, 63.0);
+    expectNear(bypassed1k, -20.0, 1e-4, "EQ Bypass preserves -20 dB output attenuation at 1 kHz");
+    expectNear(bypassed63, -20.0, 1e-4, "EQ Bypass flattens 63 Hz while preserving -20 dB attenuation");
+}
+
 } // namespace
 
 int main()
@@ -316,13 +369,14 @@ int main()
         void (*fn)();
     };
 
-    const std::array<TestCase, 6> tests { {
+    const std::array<TestCase, 7> tests { {
         { "TableConstantsAndExactNodes", testTableConstantsAndExactNodes },
         { "Iso226StandardReferenceValues", testIso226StandardReferenceValues },
         { "InterpolationContinuityAndBounds", testInterpolationContinuityAndBounds },
         { "DifferentialContourSymmetry", testDifferentialContourSymmetry },
         { "FilterBankFittingPrecision", testFilterBankFittingPrecision },
-        { "FilterBankAudioProcessingAndSubGuard", testFilterBankAudioProcessingAndSubGuard }
+        { "FilterBankAudioProcessingAndSubGuard", testFilterBankAudioProcessingAndSubGuard },
+        { "ControlRoomListenVolumeCoupling", testControlRoomListenVolumeCoupling }
     } };
 
     int passed = 0;

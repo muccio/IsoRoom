@@ -156,4 +156,10 @@ double Iso226::differentialContourDb(double freqHz,
     return monRel - refRel;
 }
 
+double Iso226::monitoringPhonFromListenVolume(double referencePhon,
+                                              double listenVolumeDb) noexcept
+{
+    return std::clamp(referencePhon + listenVolumeDb, 20.0, kMaxPhon);
+}
+
 } // namespace isoroom::dsp

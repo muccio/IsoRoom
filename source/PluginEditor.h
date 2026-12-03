@@ -79,28 +79,32 @@ private:
                    const juce::String& suffix,
                    juce::Colour accentColour);
 
-    void applyPreset(float refPhon, float monPhon, float amountPct, bool subGuard);
+    void applyPreset(float refPhon, float listenVolDb, float amountPct, bool subGuard);
+    void refreshLinkedControlStates();
 
     IsoRoomAudioProcessor& processor_;
     IsoRoomLookAndFeel lookAndFeel_;
     ContourGraphComponent graph_;
 
+    KnobControl listenVolKnob_;
     KnobControl refKnob_;
     KnobControl monKnob_;
     KnobControl amountKnob_;
     KnobControl subGuardFreqKnob_;
     KnobControl trimKnob_;
 
+    juce::ToggleButton linkVolToggle_  { "LINK VOL" };
     juce::ToggleButton subGuardToggle_ { "SUB GUARD" };
-    juce::ToggleButton bypassToggle_ { "BYPASS" };
+    juce::ToggleButton eqBypassToggle_ { "EQ BYPASS" };
 
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> linkVolAttachment_;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> subGuardAttachment_;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment_;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> eqBypassAttachment_;
 
-    juce::TextButton presetNight_  { "Night 55" };
-    juce::TextButton presetDesk_   { "Desk 65" };
-    juce::TextButton presetLoud_   { "Loud 88" };
-    juce::TextButton presetFlat_   { "Flat" };
+    juce::TextButton presetNight_  { "Night -25" };
+    juce::TextButton presetDesk_   { "Desk -15" };
+    juce::TextButton presetLoud_   { "Loud +8" };
+    juce::TextButton presetFlat_   { "0 dB Ref" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(IsoRoomAudioProcessorEditor)
 };

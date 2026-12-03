@@ -4,11 +4,12 @@ IsoRoom is a JUCE 8 audio plugin for equal-loudness monitoring and room calibrat
 
 ## Features
 
+- **Control Room / Master Insert Listen Volume Coupling**: Turning the `Listen Volume` parameter (`-45.0` to `+10.0 dB`) directly adjusts the output listening level and simultaneously computes the effective monitoring loudness (`Reference + Listen Volume`, clamped to `20–90 phon`) to apply the exact ISO 226:2003 equal-loudness EQ curve in real time (`Link Vol` mode; or disable `Link Vol` for external hardware monitor controllers).
+- **Safe EQ Bypass**: A/B the ISO 226:2003 EQ curve while preserving the active `Listen Volume` attenuation so your speakers never jump in level.
 - ISO 226:2003 normal equal-loudness contour calculation across 20 Hz to 12.5 kHz (all 29 one-third-octave bands, interpolated smoothly in log-frequency space).
-- Differential contour compensation between Reference Level (40–90 phon) and Monitoring Level (20–90 phon), anchored at 0 dB @ 1 kHz.
 - 8-band minimum-phase double-precision IIR biquad filter bank fitted to the target ISO 226:2003 delta curve with smooth parameter updates.
 - Optional 2nd-order Butterworth Sub-Bass Room Guard high-pass filter (20–60 Hz).
-- Custom JUCE 8 UI with live contour + filter response plot, quick studio calibration presets, bypass, and output trim.
+- Custom JUCE 8 UI with live contour + filter response plot, quick studio calibration presets, and calibration trim.
 - Standalone C++20 unit tests via CTest and GitHub Actions workflows for macOS Universal (`arm64;x86_64`) and Windows `x64`.
 
 ## Build

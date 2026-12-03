@@ -41,11 +41,14 @@ public:
     {
         double referencePhon { 80.0 };
         double monitoringPhon { 65.0 };
-        double compensationAmount { 1.0 }; // 0.0 .. 1.5
+        double listenVolumeDb { 0.0 };      // -45.0 .. +10.0 dB relative to calibrated reference
+        bool linkListenVolume { true };     // Couples listenVolumeDb to output gain + ISO 226 phon
+        double compensationAmount { 1.0 };  // 0.0 .. 1.5
         bool subGuardEnabled { false };
         double subGuardHz { 30.0 };
         double outputTrimDb { 0.0 };
-        bool bypassed { false };
+        bool eqBypassed { false };          // Bypasses EQ/SubGuard while keeping listen volume gain
+        bool bypassed { false };            // Full plugin bypass (unity passthrough)
     };
 
     static constexpr std::array<BandSpec, kNumContourBands> kBandSpecs { {
@@ -67,6 +70,19 @@ public:
     /// Updates target parameters and refits the 8-band ISO 226:2003 filter gains if needed.
     void setParameters(const Parameters& params) noexcept;
     const Parameters& getParameters() const noexcept { return params_; }
+
+    /**
+     * Directly sets the Control Room / Master output listening volume (dB),
+     * enabling volume-linked ISO 226:2003 compensation so output level and
+     * equal-loudness EQ curve update simultaneously.
+     */
+    void setListenVolumeDb(double listenVolumeDb) noexcept;
+
+    /// Returns the effective monitoring loudness (phon) used for the ISO 226:2003 curve.
+    double getEffectiveMonitoringPhon() const noexcept;
+
+    /// Returns the total output gain in dB (outputTrimDb + linked listenVolumeDb).
+    double getEffectiveOutputGainDb() const noexcept;
 
     /// Forces immediate jump to target filter gains & trim (useful in tests or after reset).
     void snapToTarget() noexcept;
@@ -132,6 +148,8 @@ private:
 
     double targetTrimGain_ { 1.0 };
     double currentTrimGain_ { 1.0 };
+    double targetEqWetMix_ { 1.0 };
+    double currentEqWetMix_ { 1.0 };
     double targetWetMix_ { 1.0 };
     double currentWetMix_ { 1.0 };
 

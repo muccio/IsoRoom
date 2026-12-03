@@ -13,13 +13,16 @@ class IsoRoomAudioProcessor final : public juce::AudioProcessor
 public:
     struct ParamIDs
     {
-        static constexpr const char* refLevel   = "refLevel";
-        static constexpr const char* monLevel   = "monLevel";
-        static constexpr const char* amount     = "amount";
-        static constexpr const char* subGuardOn = "subGuardOn";
-        static constexpr const char* subGuardHz = "subGuardHz";
-        static constexpr const char* outputTrim = "outputTrim";
-        static constexpr const char* bypass     = "bypass";
+        static constexpr const char* refLevel     = "refLevel";
+        static constexpr const char* monLevel     = "monLevel";
+        static constexpr const char* listenVolume = "listenVolume";
+        static constexpr const char* linkVolume   = "linkVolume";
+        static constexpr const char* amount       = "amount";
+        static constexpr const char* subGuardOn   = "subGuardOn";
+        static constexpr const char* subGuardHz   = "subGuardHz";
+        static constexpr const char* outputTrim   = "outputTrim";
+        static constexpr const char* eqBypass     = "eqBypass";
+        static constexpr const char* bypass       = "bypass";
     };
 
     IsoRoomAudioProcessor();
@@ -68,13 +71,16 @@ private:
     juce::AudioProcessorValueTreeState apvts_;
     dsp::ContourFilterBank filterBank_;
 
-    std::atomic<float>* refLevelParam_   { nullptr };
-    std::atomic<float>* monLevelParam_   { nullptr };
-    std::atomic<float>* amountParam_     { nullptr };
-    std::atomic<float>* subGuardOnParam_ { nullptr };
-    std::atomic<float>* subGuardHzParam_ { nullptr };
-    std::atomic<float>* outputTrimParam_ { nullptr };
-    std::atomic<float>* bypassParam_     { nullptr };
+    std::atomic<float>* refLevelParam_     { nullptr };
+    std::atomic<float>* monLevelParam_     { nullptr };
+    std::atomic<float>* listenVolumeParam_ { nullptr };
+    std::atomic<float>* linkVolumeParam_   { nullptr };
+    std::atomic<float>* amountParam_       { nullptr };
+    std::atomic<float>* subGuardOnParam_   { nullptr };
+    std::atomic<float>* subGuardHzParam_   { nullptr };
+    std::atomic<float>* outputTrimParam_   { nullptr };
+    std::atomic<float>* eqBypassParam_     { nullptr };
+    std::atomic<float>* bypassParam_       { nullptr };
 
     std::atomic<float> inputLevelDb_  { -100.0f };
     std::atomic<float> outputLevelDb_ { -100.0f };

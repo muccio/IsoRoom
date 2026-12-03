@@ -120,23 +120,33 @@ void ContourFilterBank::reset() noexcept
 
 void ContourFilterBank::setParameters(const Parameters& params) noexcept
 {
+    const double prevEffectiveMon = getEffectiveMonitoringPhon();
+
+    Parameters sanitized = params;
+    sanitized.referencePhon = std::clamp(sanitized.referencePhon, Iso226::kMinPhon, Iso226::kMaxPhon);
+    sanitized.monitoringPhon = std::clamp(sanitized.monitoringPhon, Iso226::kMinPhon, Iso226::kMaxPhon);
+    sanitized.listenVolumeDb = std::clamp(sanitized.listenVolumeDb, -45.0, 10.0);
+    sanitized.compensationAmount = std::clamp(sanitized.compensationAmount, 0.0, 1.5);
+    sanitized.subGuardHz = std::clamp(sanitized.subGuardHz, 15.0, 80.0);
+    sanitized.outputTrimDb = std::clamp(sanitized.outputTrimDb, -24.0, 24.0);
+
+    const double nextEffectiveMon = sanitized.linkListenVolume
+        ? Iso226::monitoringPhonFromListenVolume(sanitized.referencePhon, sanitized.listenVolumeDb)
+        : sanitized.monitoringPhon;
+
     const bool contourChanged =
-        std::abs(params.referencePhon - params_.referencePhon) > 1e-6 ||
-        std::abs(params.monitoringPhon - params_.monitoringPhon) > 1e-6 ||
-        std::abs(params.compensationAmount - params_.compensationAmount) > 1e-6;
+        std::abs(sanitized.referencePhon - params_.referencePhon) > 1e-6 ||
+        std::abs(nextEffectiveMon - prevEffectiveMon) > 1e-6 ||
+        std::abs(sanitized.compensationAmount - params_.compensationAmount) > 1e-6;
 
     const bool subGuardChanged =
-        params.subGuardEnabled != params_.subGuardEnabled ||
-        std::abs(params.subGuardHz - params_.subGuardHz) > 1e-4;
+        sanitized.subGuardEnabled != params_.subGuardEnabled ||
+        std::abs(sanitized.subGuardHz - params_.subGuardHz) > 1e-4;
 
-    params_ = params;
-    params_.referencePhon = std::clamp(params_.referencePhon, Iso226::kMinPhon, Iso226::kMaxPhon);
-    params_.monitoringPhon = std::clamp(params_.monitoringPhon, Iso226::kMinPhon, Iso226::kMaxPhon);
-    params_.compensationAmount = std::clamp(params_.compensationAmount, 0.0, 1.5);
-    params_.subGuardHz = std::clamp(params_.subGuardHz, 15.0, 80.0);
-    params_.outputTrimDb = std::clamp(params_.outputTrimDb, -24.0, 24.0);
+    params_ = sanitized;
 
-    targetTrimGain_ = std::pow(10.0, params_.outputTrimDb / 20.0);
+    targetTrimGain_ = std::pow(10.0, getEffectiveOutputGainDb() / 20.0);
+    targetEqWetMix_ = params_.eqBypassed ? 0.0 : 1.0;
     targetWetMix_ = params_.bypassed ? 0.0 : 1.0;
 
     if (contourChanged)
@@ -154,10 +164,31 @@ void ContourFilterBank::setParameters(const Parameters& params) noexcept
     }
 }
 
+void ContourFilterBank::setListenVolumeDb(double listenVolumeDb) noexcept
+{
+    Parameters next = params_;
+    next.listenVolumeDb = listenVolumeDb;
+    next.linkListenVolume = true;
+    setParameters(next);
+}
+
+double ContourFilterBank::getEffectiveMonitoringPhon() const noexcept
+{
+    if (params_.linkListenVolume)
+        return Iso226::monitoringPhonFromListenVolume(params_.referencePhon, params_.listenVolumeDb);
+    return params_.monitoringPhon;
+}
+
+double ContourFilterBank::getEffectiveOutputGainDb() const noexcept
+{
+    return params_.outputTrimDb + (params_.linkListenVolume ? params_.listenVolumeDb : 0.0);
+}
+
 void ContourFilterBank::snapToTarget() noexcept
 {
     currentGainsDb_ = targetGainsDb_;
     currentTrimGain_ = targetTrimGain_;
+    currentEqWetMix_ = targetEqWetMix_;
     currentWetMix_ = targetWetMix_;
     currentSubGuardHz_ = params_.subGuardHz;
     currentSubGuardActive_ = params_.subGuardEnabled;
@@ -274,8 +305,10 @@ double ContourFilterBank::evalCoeffsMagnitudeSquared(const BiquadCoeffs& c,
 
 void ContourFilterBank::fitContourGains() noexcept
 {
+    const double effectiveMonPhon = getEffectiveMonitoringPhon();
+
     if (params_.compensationAmount < 1e-6 ||
-        std::abs(params_.referencePhon - params_.monitoringPhon) < 1e-5)
+        std::abs(params_.referencePhon - effectiveMonPhon) < 1e-5)
     {
         targetGainsDb_.fill(0.0);
         return;
@@ -295,7 +328,7 @@ void ContourFilterBank::fitContourGains() noexcept
         targetDb[m] = params_.compensationAmount *
                       Iso226::differentialContourDb(fitFreqs[m],
                                                     params_.referencePhon,
-                                                    params_.monitoringPhon);
+                                                    effectiveMonPhon);
     }
 
     std::array<double, kNumContourBands> gains = targetGainsDb_;
@@ -413,34 +446,36 @@ void ContourFilterBank::processBlock(float* const* channels,
         --controlCountdown_;
 
         currentTrimGain_ += sampleSmoothCoeff_ * (targetTrimGain_ - currentTrimGain_);
+        currentEqWetMix_ += sampleSmoothCoeff_ * (targetEqWetMix_ - currentEqWetMix_);
         currentWetMix_ += sampleSmoothCoeff_ * (targetWetMix_ - currentWetMix_);
 
         for (std::size_t ch = 0; ch < chCount; ++ch)
         {
             const double dry = static_cast<double>(channels[ch][n]);
-            double wet = dry;
+            double eqSignal = dry;
 
             if (currentSubGuardActive_)
             {
                 auto& st = subGuardStates_[ch];
-                wet = processBiquadTdf2(wet,
-                                        subGuardCoeffs_.b0,
-                                        subGuardCoeffs_.b1,
-                                        subGuardCoeffs_.b2,
-                                        subGuardCoeffs_.a1,
-                                        subGuardCoeffs_.a2,
-                                        st.z1,
-                                        st.z2);
+                eqSignal = processBiquadTdf2(eqSignal,
+                                             subGuardCoeffs_.b0,
+                                             subGuardCoeffs_.b1,
+                                             subGuardCoeffs_.b2,
+                                             subGuardCoeffs_.a1,
+                                             subGuardCoeffs_.a2,
+                                             st.z1,
+                                             st.z2);
             }
 
             for (std::size_t k = 0; k < kNumContourBands; ++k)
             {
                 const auto& c = bandCoeffs_[k];
                 auto& st = bandStates_[k][ch];
-                wet = processBiquadTdf2(wet, c.b0, c.b1, c.b2, c.a1, c.a2, st.z1, st.z2);
+                eqSignal = processBiquadTdf2(eqSignal, c.b0, c.b1, c.b2, c.a1, c.a2, st.z1, st.z2);
             }
 
-            wet *= currentTrimGain_;
+            const double eqBlended = dry + currentEqWetMix_ * (eqSignal - dry);
+            const double wet = eqBlended * currentTrimGain_;
             const double out = dry + currentWetMix_ * (wet - dry);
             channels[ch][n] = static_cast<float>(out);
         }
@@ -460,42 +495,45 @@ void ContourFilterBank::processStereoSample(double& left, double& right) noexcep
     --controlCountdown_;
 
     currentTrimGain_ += sampleSmoothCoeff_ * (targetTrimGain_ - currentTrimGain_);
+    currentEqWetMix_ += sampleSmoothCoeff_ * (targetEqWetMix_ - currentEqWetMix_);
     currentWetMix_ += sampleSmoothCoeff_ * (targetWetMix_ - currentWetMix_);
 
     const double dryL = left;
     const double dryR = right;
-    double wetL = dryL;
-    double wetR = dryR;
+    double eqL = dryL;
+    double eqR = dryR;
 
     if (currentSubGuardActive_)
     {
-        wetL = processBiquadTdf2(wetL,
-                                 subGuardCoeffs_.b0,
-                                 subGuardCoeffs_.b1,
-                                 subGuardCoeffs_.b2,
-                                 subGuardCoeffs_.a1,
-                                 subGuardCoeffs_.a2,
-                                 subGuardStates_[0].z1,
-                                 subGuardStates_[0].z2);
-        wetR = processBiquadTdf2(wetR,
-                                 subGuardCoeffs_.b0,
-                                 subGuardCoeffs_.b1,
-                                 subGuardCoeffs_.b2,
-                                 subGuardCoeffs_.a1,
-                                 subGuardCoeffs_.a2,
-                                 subGuardStates_[1].z1,
-                                 subGuardStates_[1].z2);
+        eqL = processBiquadTdf2(eqL,
+                                subGuardCoeffs_.b0,
+                                subGuardCoeffs_.b1,
+                                subGuardCoeffs_.b2,
+                                subGuardCoeffs_.a1,
+                                subGuardCoeffs_.a2,
+                                subGuardStates_[0].z1,
+                                subGuardStates_[0].z2);
+        eqR = processBiquadTdf2(eqR,
+                                subGuardCoeffs_.b0,
+                                subGuardCoeffs_.b1,
+                                subGuardCoeffs_.b2,
+                                subGuardCoeffs_.a1,
+                                subGuardCoeffs_.a2,
+                                subGuardStates_[1].z1,
+                                subGuardStates_[1].z2);
     }
 
     for (std::size_t k = 0; k < kNumContourBands; ++k)
     {
         const auto& c = bandCoeffs_[k];
-        wetL = processBiquadTdf2(wetL, c.b0, c.b1, c.b2, c.a1, c.a2, bandStates_[k][0].z1, bandStates_[k][0].z2);
-        wetR = processBiquadTdf2(wetR, c.b0, c.b1, c.b2, c.a1, c.a2, bandStates_[k][1].z1, bandStates_[k][1].z2);
+        eqL = processBiquadTdf2(eqL, c.b0, c.b1, c.b2, c.a1, c.a2, bandStates_[k][0].z1, bandStates_[k][0].z2);
+        eqR = processBiquadTdf2(eqR, c.b0, c.b1, c.b2, c.a1, c.a2, bandStates_[k][1].z1, bandStates_[k][1].z2);
     }
 
-    wetL *= currentTrimGain_;
-    wetR *= currentTrimGain_;
+    const double blendedL = dryL + currentEqWetMix_ * (eqL - dryL);
+    const double blendedR = dryR + currentEqWetMix_ * (eqR - dryR);
+    const double wetL = blendedL * currentTrimGain_;
+    const double wetR = blendedR * currentTrimGain_;
     left = dryL + currentWetMix_ * (wetL - dryL);
     right = dryR + currentWetMix_ * (wetR - dryR);
 }
@@ -504,29 +542,32 @@ double ContourFilterBank::evaluateTargetMagnitudeDb(double freqHz, bool includeO
 {
     double mag2 = 1.0;
 
-    if (params_.subGuardEnabled)
+    if (!params_.eqBypassed && !params_.bypassed)
     {
-        const auto hpf = makeCoeffs(FilterType::HighPass,
-                                    params_.subGuardHz,
-                                    1.0 / std::numbers::sqrt2,
-                                    0.0,
-                                    sampleRate_);
-        mag2 *= evalCoeffsMagnitudeSquared(hpf, freqHz, sampleRate_);
-    }
+        if (params_.subGuardEnabled)
+        {
+            const auto hpf = makeCoeffs(FilterType::HighPass,
+                                        params_.subGuardHz,
+                                        1.0 / std::numbers::sqrt2,
+                                        0.0,
+                                        sampleRate_);
+            mag2 *= evalCoeffsMagnitudeSquared(hpf, freqHz, sampleRate_);
+        }
 
-    for (std::size_t k = 0; k < kNumContourBands; ++k)
-    {
-        const auto c = makeCoeffs(kBandSpecs[k].type,
-                                  kBandSpecs[k].freqHz,
-                                  kBandSpecs[k].q,
-                                  targetGainsDb_[k],
-                                  sampleRate_);
-        mag2 *= evalCoeffsMagnitudeSquared(c, freqHz, sampleRate_);
+        for (std::size_t k = 0; k < kNumContourBands; ++k)
+        {
+            const auto c = makeCoeffs(kBandSpecs[k].type,
+                                      kBandSpecs[k].freqHz,
+                                      kBandSpecs[k].q,
+                                      targetGainsDb_[k],
+                                      sampleRate_);
+            mag2 *= evalCoeffsMagnitudeSquared(c, freqHz, sampleRate_);
+        }
     }
 
     double db = 10.0 * std::log10(std::max(mag2, 1e-24));
-    if (includeOutputTrim)
-        db += params_.outputTrimDb;
+    if (includeOutputTrim && !params_.bypassed)
+        db += getEffectiveOutputGainDb();
     return db;
 }
 

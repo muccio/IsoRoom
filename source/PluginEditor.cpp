@@ -26,10 +26,13 @@ bool paramsDiffer(const dsp::ContourFilterBank::Parameters& a,
 {
     return std::abs(a.referencePhon - b.referencePhon) > 1e-4 ||
            std::abs(a.monitoringPhon - b.monitoringPhon) > 1e-4 ||
+           std::abs(a.listenVolumeDb - b.listenVolumeDb) > 1e-3 ||
+           a.linkListenVolume != b.linkListenVolume ||
            std::abs(a.compensationAmount - b.compensationAmount) > 1e-4 ||
            a.subGuardEnabled != b.subGuardEnabled ||
            std::abs(a.subGuardHz - b.subGuardHz) > 1e-3 ||
            std::abs(a.outputTrimDb - b.outputTrimDb) > 1e-3 ||
+           a.eqBypassed != b.eqBypassed ||
            a.bypassed != b.bypassed;
 }
 
@@ -97,7 +100,8 @@ void IsoRoomLookAndFeel::drawToggleButton(juce::Graphics& g,
     const auto bounds = button.getLocalBounds().toFloat().reduced(1.0f);
     const bool toggled = button.getToggleState();
     const bool isBypass = button.getButtonText().containsIgnoreCase("BYPASS");
-    const auto activeCol = isBypass ? kAccentCoral : kAccentMint;
+    const bool isLink = button.getButtonText().containsIgnoreCase("LINK");
+    const auto activeCol = isBypass ? kAccentCoral : (isLink ? kAccentCyan : kAccentMint);
 
     g.setColour(toggled ? activeCol.withAlpha(0.18f) : juce::Colour(0xff19212c));
     g.fillRoundedRectangle(bounds, 6.0f);
@@ -219,6 +223,9 @@ void ContourGraphComponent::paint(juce::Graphics& g)
 
     const float zeroY = dbToY(0.0);
 
+    const double effectiveMonPhon = previewBank_.getEffectiveMonitoringPhon();
+    const bool eqInactive = lastParams_.bypassed || lastParams_.eqBypassed;
+
     for (int i = 0; i <= numSteps; ++i)
     {
         const double t = static_cast<double>(i) / static_cast<double>(numSteps);
@@ -228,8 +235,8 @@ void ContourGraphComponent::paint(juce::Graphics& g)
         const double targetDb = lastParams_.compensationAmount *
                                 dsp::Iso226::differentialContourDb(freq,
                                                                    lastParams_.referencePhon,
-                                                                   lastParams_.monitoringPhon);
-        const double filterDb = lastParams_.bypassed
+                                                                   effectiveMonPhon);
+        const double filterDb = eqInactive
                                     ? 0.0
                                     : previewBank_.evaluateTargetMagnitudeDb(freq, false);
 
@@ -257,7 +264,7 @@ void ContourGraphComponent::paint(juce::Graphics& g)
         juce::Graphics::ScopedSaveState state(g);
         g.reduceClipRegion(plot.toNearestInt());
 
-        const auto activeCol = lastParams_.bypassed ? kTextMuted : kAccentCyan;
+        const auto activeCol = eqInactive ? kTextMuted : kAccentCyan;
         juce::ColourGradient fillGrad(activeCol.withAlpha(0.24f), 0.0f, plot.getY(),
                                       activeCol.withAlpha(0.02f), 0.0f, plot.getBottom(), false);
         g.setGradientFill(fillGrad);
@@ -267,7 +274,7 @@ void ContourGraphComponent::paint(juce::Graphics& g)
         juce::Path dashedTarget;
         const std::array<float, 2> dashPattern { 5.0f, 4.0f };
         juce::PathStrokeType(1.5f).createDashedStroke(dashedTarget, targetPath, dashPattern.data(), 2);
-        g.setColour(kAccentAmber.withAlpha(lastParams_.bypassed ? 0.35f : 0.85f));
+        g.setColour(kAccentAmber.withAlpha(eqInactive ? 0.35f : 0.85f));
         g.fillPath(dashedTarget);
 
         // Active biquad response
@@ -276,11 +283,10 @@ void ContourGraphComponent::paint(juce::Graphics& g)
     }
 
     // Header badge inside graph
-    const double deltaPhon = lastParams_.monitoringPhon - lastParams_.referencePhon;
     const double delta50 = lastParams_.compensationAmount *
-                           dsp::Iso226::differentialContourDb(50.0, lastParams_.referencePhon, lastParams_.monitoringPhon);
+                           dsp::Iso226::differentialContourDb(50.0, lastParams_.referencePhon, effectiveMonPhon);
     const double delta10k = lastParams_.compensationAmount *
-                            dsp::Iso226::differentialContourDb(10000.0, lastParams_.referencePhon, lastParams_.monitoringPhon);
+                            dsp::Iso226::differentialContourDb(10000.0, lastParams_.referencePhon, effectiveMonPhon);
 
     const auto headerRect = full.reduced(14.0f).removeFromTop(20.0f);
     g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
@@ -289,18 +295,20 @@ void ContourGraphComponent::paint(juce::Graphics& g)
                juce::Rectangle<float>(headerRect.getX() + 30.0f, headerRect.getY(), 150.0f, 18.0f),
                juce::Justification::left);
 
-    g.setColour(lastParams_.bypassed ? kTextMuted : kAccentCyan);
-    g.drawText("--- Filter Response",
+    g.setColour(eqInactive ? kTextMuted : kAccentCyan);
+    g.drawText(eqInactive ? "--- EQ Bypassed" : "--- Filter Response",
                juce::Rectangle<float>(headerRect.getX() + 185.0f, headerRect.getY(), 140.0f, 18.0f),
                juce::Justification::left);
 
     g.setColour(kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(11.0f)));
-    const juce::String summary =
-        juce::String::formatted("dPhon %+.1f   |   50Hz %+.1f dB   |   10kHz %+.1f dB",
-                                deltaPhon, delta50, delta10k);
+    const juce::String summary = lastParams_.linkListenVolume
+        ? juce::String::formatted("Out %+.1f dB (%.1f phon)  |  50Hz %+.1f dB  |  10kHz %+.1f dB",
+                                  lastParams_.listenVolumeDb, effectiveMonPhon, delta50, delta10k)
+        : juce::String::formatted("Manual %.1f phon  |  50Hz %+.1f dB  |  10kHz %+.1f dB",
+                                  effectiveMonPhon, delta50, delta10k);
     g.drawText(summary,
-               juce::Rectangle<float>(plot.getRight() - 290.0f, headerRect.getY(), 290.0f, 18.0f),
+               juce::Rectangle<float>(plot.getRight() - 350.0f, headerRect.getY(), 350.0f, 18.0f),
                juce::Justification::right);
 
     // Input / Output meters on right
@@ -343,40 +351,83 @@ IsoRoomAudioProcessorEditor::IsoRoomAudioProcessorEditor(IsoRoomAudioProcessor& 
 
     addAndMakeVisible(graph_);
 
+    setupKnob(listenVolKnob_, "LISTEN VOL", IsoRoomAudioProcessor::ParamIDs::listenVolume, " dB", kAccentCyan);
     setupKnob(refKnob_, "REFERENCE", IsoRoomAudioProcessor::ParamIDs::refLevel, " phon", kAccentAmber);
-    setupKnob(monKnob_, "MONITORING", IsoRoomAudioProcessor::ParamIDs::monLevel, " phon", kAccentCyan);
+    setupKnob(monKnob_, "MON LEVEL", IsoRoomAudioProcessor::ParamIDs::monLevel, " phon", kAccentCyan);
     setupKnob(amountKnob_, "COMPENSATION", IsoRoomAudioProcessor::ParamIDs::amount, " %", kAccentMint);
     setupKnob(subGuardFreqKnob_, "SUB GUARD HPF", IsoRoomAudioProcessor::ParamIDs::subGuardHz, " Hz", kAccentMint);
-    setupKnob(trimKnob_, "OUTPUT TRIM", IsoRoomAudioProcessor::ParamIDs::outputTrim, " dB", kTextPrimary);
+    setupKnob(trimKnob_, "CAL TRIM", IsoRoomAudioProcessor::ParamIDs::outputTrim, " dB", kTextPrimary);
 
+    addAndMakeVisible(linkVolToggle_);
     addAndMakeVisible(subGuardToggle_);
-    addAndMakeVisible(bypassToggle_);
+    addAndMakeVisible(eqBypassToggle_);
+
+    linkVolAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processor_.getAPVTS(), IsoRoomAudioProcessor::ParamIDs::linkVolume, linkVolToggle_);
     subGuardAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         processor_.getAPVTS(), IsoRoomAudioProcessor::ParamIDs::subGuardOn, subGuardToggle_);
-    bypassAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
-        processor_.getAPVTS(), IsoRoomAudioProcessor::ParamIDs::bypass, bypassToggle_);
+    eqBypassAttachment_ = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+        processor_.getAPVTS(), IsoRoomAudioProcessor::ParamIDs::eqBypass, eqBypassToggle_);
 
-    subGuardToggle_.onStateChange = [this] {
-        subGuardFreqKnob_.slider.setEnabled(subGuardToggle_.getToggleState());
+    linkVolToggle_.onStateChange = [this] { refreshLinkedControlStates(); };
+    subGuardToggle_.onStateChange = [this] { refreshLinkedControlStates(); };
+
+    const auto prevListenChange = listenVolKnob_.slider.onValueChange;
+    listenVolKnob_.slider.onValueChange = [this, prevListenChange] {
+        if (prevListenChange)
+            prevListenChange();
+        refreshLinkedControlStates();
     };
-    subGuardFreqKnob_.slider.setEnabled(subGuardToggle_.getToggleState());
+
+    const auto prevRefChange = refKnob_.slider.onValueChange;
+    refKnob_.slider.onValueChange = [this, prevRefChange] {
+        if (prevRefChange)
+            prevRefChange();
+        refreshLinkedControlStates();
+    };
+
+    refreshLinkedControlStates();
 
     for (auto* btn : { &presetNight_, &presetDesk_, &presetLoud_, &presetFlat_ })
         addAndMakeVisible(btn);
 
-    presetNight_.onClick = [this] { applyPreset(80.0f, 55.0f, 100.0f, true); };
-    presetDesk_.onClick  = [this] { applyPreset(80.0f, 65.0f, 100.0f, false); };
-    presetLoud_.onClick  = [this] { applyPreset(80.0f, 88.0f, 100.0f, false); };
-    presetFlat_.onClick  = [this] { applyPreset(80.0f, 80.0f, 100.0f, false); };
+    presetNight_.onClick = [this] { applyPreset(80.0f, -25.0f, 100.0f, true); };
+    presetDesk_.onClick  = [this] { applyPreset(80.0f, -15.0f, 100.0f, false); };
+    presetLoud_.onClick  = [this] { applyPreset(80.0f,   8.0f, 100.0f, false); };
+    presetFlat_.onClick  = [this] { applyPreset(80.0f,   0.0f, 100.0f, false); };
 
     setResizable(true, true);
-    setResizeLimits(660, 440, 1160, 760);
-    setSize(780, 500);
+    setResizeLimits(720, 460, 1240, 780);
+    setSize(860, 520);
 }
 
 IsoRoomAudioProcessorEditor::~IsoRoomAudioProcessorEditor()
 {
     setLookAndFeel(nullptr);
+}
+
+void IsoRoomAudioProcessorEditor::refreshLinkedControlStates()
+{
+    const bool linked = linkVolToggle_.getToggleState();
+    listenVolKnob_.slider.setEnabled(linked);
+    monKnob_.slider.setEnabled(!linked);
+
+    if (linked)
+    {
+        const double effectivePhon = dsp::Iso226::monitoringPhonFromListenVolume(
+            refKnob_.slider.getValue(), listenVolKnob_.slider.getValue());
+        monKnob_.titleLabel.setText("AUTO MON", juce::dontSendNotification);
+        monKnob_.valueLabel.setText(juce::String(effectivePhon, 1) + " phon", juce::dontSendNotification);
+        monKnob_.valueLabel.setColour(juce::Label::textColourId, kAccentCyan);
+    }
+    else
+    {
+        monKnob_.titleLabel.setText("MANUAL MON", juce::dontSendNotification);
+        monKnob_.valueLabel.setText(juce::String(monKnob_.slider.getValue(), 1) + " phon", juce::dontSendNotification);
+        monKnob_.valueLabel.setColour(juce::Label::textColourId, kTextPrimary);
+    }
+
+    subGuardFreqKnob_.slider.setEnabled(subGuardToggle_.getToggleState());
 }
 
 void IsoRoomAudioProcessorEditor::setupKnob(KnobControl& knob,
@@ -407,23 +458,33 @@ void IsoRoomAudioProcessorEditor::setupKnob(KnobControl& knob,
     auto updateLabel = [&knob, suffix]() {
         const double v = knob.slider.getValue();
         const int decimals = suffix == " %" ? 0 : 1;
-        knob.valueLabel.setText(juce::String(v, decimals) + suffix, juce::dontSendNotification);
+        juce::String text = juce::String(v, decimals) + suffix;
+        if (suffix == " dB" && v > 0.05)
+            text = "+" + text;
+        knob.valueLabel.setText(text, juce::dontSendNotification);
     };
     knob.slider.onValueChange = updateLabel;
     updateLabel();
 }
 
-void IsoRoomAudioProcessorEditor::applyPreset(float refPhon, float monPhon, float amountPct, bool subGuard)
+void IsoRoomAudioProcessorEditor::applyPreset(float refPhon, float listenVolDb, float amountPct, bool subGuard)
 {
     auto setParam = [this](const char* id, float plainValue) {
-        if (auto* p = processor_.getAPVTS().getParameter(id))
-            p->setValueNotifyingHost(p->convertTo0to1(plainValue));
+        if (auto* param = processor_.getAPVTS().getParameter(id))
+            param->setValueNotifyingHost(param->convertTo0to1(plainValue));
     };
 
+    const float targetMon = static_cast<float>(
+        dsp::Iso226::monitoringPhonFromListenVolume(static_cast<double>(refPhon),
+                                                    static_cast<double>(listenVolDb)));
+
     setParam(IsoRoomAudioProcessor::ParamIDs::refLevel, refPhon);
-    setParam(IsoRoomAudioProcessor::ParamIDs::monLevel, monPhon);
+    setParam(IsoRoomAudioProcessor::ParamIDs::listenVolume, listenVolDb);
+    setParam(IsoRoomAudioProcessor::ParamIDs::monLevel, targetMon);
+    setParam(IsoRoomAudioProcessor::ParamIDs::linkVolume, 1.0f);
     setParam(IsoRoomAudioProcessor::ParamIDs::amount, amountPct);
     setParam(IsoRoomAudioProcessor::ParamIDs::subGuardOn, subGuard ? 1.0f : 0.0f);
+    setParam(IsoRoomAudioProcessor::ParamIDs::eqBypass, 0.0f);
     setParam(IsoRoomAudioProcessor::ParamIDs::bypass, 0.0f);
 }
 
@@ -436,11 +497,11 @@ void IsoRoomAudioProcessorEditor::paint(juce::Graphics& g)
     // Header brand title
     g.setColour(kTextPrimary);
     g.setFont(juce::Font(juce::FontOptions(20.0f, juce::Font::bold)));
-    g.drawText("IsoRoom", 20, 12, 130, 26, juce::Justification::left);
+    g.drawText("IsoRoom", 20, 12, 110, 26, juce::Justification::left);
 
     g.setColour(kTextMuted);
     g.setFont(juce::Font(juce::FontOptions(11.5f)));
-    g.drawText("ISO 226:2003 Room & Loudness Compensation", 118, 17, 290, 20, juce::Justification::left);
+    g.drawText("ISO 226:2003 Control Room Monitor", 112, 17, 230, 20, juce::Justification::left);
 }
 
 void IsoRoomAudioProcessorEditor::resized()
@@ -449,11 +510,13 @@ void IsoRoomAudioProcessorEditor::resized()
 
     // Header row
     auto header = area.removeFromTop(34);
-    auto rightHeader = header.removeFromRight(420);
-    bypassToggle_.setBounds(rightHeader.removeFromRight(84).reduced(2));
-    rightHeader.removeFromRight(6);
-    subGuardToggle_.setBounds(rightHeader.removeFromRight(96).reduced(2));
-    rightHeader.removeFromRight(10);
+    auto rightHeader = header.removeFromRight(520);
+    eqBypassToggle_.setBounds(rightHeader.removeFromRight(88).reduced(2));
+    rightHeader.removeFromRight(5);
+    subGuardToggle_.setBounds(rightHeader.removeFromRight(92).reduced(2));
+    rightHeader.removeFromRight(5);
+    linkVolToggle_.setBounds(rightHeader.removeFromRight(82).reduced(2));
+    rightHeader.removeFromRight(8);
 
     const int presetWidth = rightHeader.getWidth() / 4;
     presetNight_.setBounds(rightHeader.removeFromLeft(presetWidth).reduced(2));
@@ -470,14 +533,14 @@ void IsoRoomAudioProcessorEditor::resized()
     // Graph fills middle
     graph_.setBounds(area);
 
-    const std::array<KnobControl*, 5> knobs {
-        &refKnob_, &monKnob_, &amountKnob_, &subGuardFreqKnob_, &trimKnob_
+    const std::array<KnobControl*, 6> knobs {
+        &listenVolKnob_, &refKnob_, &monKnob_, &amountKnob_, &subGuardFreqKnob_, &trimKnob_
     };
 
     const int slotW = controls.getWidth() / static_cast<int>(knobs.size());
     for (auto* k : knobs)
     {
-        auto cell = controls.removeFromLeft(slotW).reduced(6, 2);
+        auto cell = controls.removeFromLeft(slotW).reduced(5, 2);
         k->titleLabel.setBounds(cell.removeFromTop(18));
         k->valueLabel.setBounds(cell.removeFromBottom(20));
         k->slider.setBounds(cell);

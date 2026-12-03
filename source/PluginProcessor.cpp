@@ -26,13 +26,16 @@ IsoRoomAudioProcessor::IsoRoomAudioProcessor()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts_(*this, nullptr, "PARAMETERS", createParameterLayout())
 {
-    refLevelParam_   = apvts_.getRawParameterValue(ParamIDs::refLevel);
-    monLevelParam_   = apvts_.getRawParameterValue(ParamIDs::monLevel);
-    amountParam_     = apvts_.getRawParameterValue(ParamIDs::amount);
-    subGuardOnParam_ = apvts_.getRawParameterValue(ParamIDs::subGuardOn);
-    subGuardHzParam_ = apvts_.getRawParameterValue(ParamIDs::subGuardHz);
-    outputTrimParam_ = apvts_.getRawParameterValue(ParamIDs::outputTrim);
-    bypassParam_     = apvts_.getRawParameterValue(ParamIDs::bypass);
+    refLevelParam_     = apvts_.getRawParameterValue(ParamIDs::refLevel);
+    monLevelParam_     = apvts_.getRawParameterValue(ParamIDs::monLevel);
+    listenVolumeParam_ = apvts_.getRawParameterValue(ParamIDs::listenVolume);
+    linkVolumeParam_   = apvts_.getRawParameterValue(ParamIDs::linkVolume);
+    amountParam_       = apvts_.getRawParameterValue(ParamIDs::amount);
+    subGuardOnParam_   = apvts_.getRawParameterValue(ParamIDs::subGuardOn);
+    subGuardHzParam_   = apvts_.getRawParameterValue(ParamIDs::subGuardHz);
+    outputTrimParam_   = apvts_.getRawParameterValue(ParamIDs::outputTrim);
+    eqBypassParam_     = apvts_.getRawParameterValue(ParamIDs::eqBypass);
+    bypassParam_       = apvts_.getRawParameterValue(ParamIDs::bypass);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout IsoRoomAudioProcessor::createParameterLayout()
@@ -52,6 +55,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout IsoRoomAudioProcessor::creat
         juce::NormalisableRange<float>(20.0f, 90.0f, 0.1f),
         65.0f,
         juce::AudioParameterFloatAttributes().withLabel("phon")));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID { ParamIDs::listenVolume, 1 },
+        "Listen Volume",
+        juce::NormalisableRange<float>(-45.0f, 10.0f, 0.1f),
+        0.0f,
+        juce::AudioParameterFloatAttributes().withLabel("dB")));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { ParamIDs::linkVolume, 1 },
+        "Link Listen Volume",
+        true));
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID { ParamIDs::amount, 1 },
@@ -78,6 +93,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout IsoRoomAudioProcessor::creat
         juce::NormalisableRange<float>(-18.0f, 18.0f, 0.1f),
         0.0f,
         juce::AudioParameterFloatAttributes().withLabel("dB")));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID { ParamIDs::eqBypass, 1 },
+        "EQ Bypass",
+        false));
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID { ParamIDs::bypass, 1 },
@@ -115,10 +135,13 @@ dsp::ContourFilterBank::Parameters IsoRoomAudioProcessor::getCurrentFilterParame
     dsp::ContourFilterBank::Parameters p {};
     p.referencePhon      = static_cast<double>(refLevelParam_->load(std::memory_order_relaxed));
     p.monitoringPhon     = static_cast<double>(monLevelParam_->load(std::memory_order_relaxed));
+    p.listenVolumeDb     = static_cast<double>(listenVolumeParam_->load(std::memory_order_relaxed));
+    p.linkListenVolume   = linkVolumeParam_->load(std::memory_order_relaxed) > 0.5f;
     p.compensationAmount = static_cast<double>(amountParam_->load(std::memory_order_relaxed)) * 0.01;
     p.subGuardEnabled    = subGuardOnParam_->load(std::memory_order_relaxed) > 0.5f;
     p.subGuardHz         = static_cast<double>(subGuardHzParam_->load(std::memory_order_relaxed));
     p.outputTrimDb       = static_cast<double>(outputTrimParam_->load(std::memory_order_relaxed));
+    p.eqBypassed         = eqBypassParam_->load(std::memory_order_relaxed) > 0.5f;
     p.bypassed           = bypassParam_->load(std::memory_order_relaxed) > 0.5f;
     return p;
 }
